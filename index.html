@@ -7,10 +7,11 @@
 <style>
 :root{--bg:#f5f6fa;--card:#fff;--text:#1f2430;--muted:#6b7280;--pri:#4f46e5;--ok:#16a34a;--bad:#dc2626;--bd:#e5e7eb}
 @media(prefers-color-scheme:dark){:root{--bg:#12141a;--card:#1c1f28;--text:#e8eaf0;--muted:#9aa1b0;--bd:#2c303c}}
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--text)}
+*{box-sizing:border-box}body{min-height:100vh;display:flex;flex-direction:column;margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--text)}
 header{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;background:var(--card);border-bottom:1px solid var(--bd)}
 header a{color:var(--text);text-decoration:none;font-weight:700}
-main{max-width:720px;margin:0 auto;padding:16px}
+main{width:100%;max-width:720px;margin:0 auto;padding:16px;flex:1}
+footer{text-align:center;padding:18px;color:var(--muted);font-size:13px;letter-spacing:1px;border-top:1px solid var(--bd);background:var(--card)}
 .card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px;margin-bottom:12px}
 h2,h3{margin:0 0 8px}p{color:var(--muted);margin:4px 0}
 button,.btn{background:var(--pri);color:#fff;border:0;border-radius:8px;padding:10px 16px;font-size:15px;cursor:pointer;text-decoration:none;display:inline-block}
@@ -23,12 +24,16 @@ input,textarea{width:100%;padding:10px;border:1px solid var(--bd);border-radius:
 </style>
 </head>
 <body>
-<header><a href="#/">🧠 QuizHub</a><a href="#/admin" style="font-weight:400;color:var(--muted)">Admin</a></header>
+<header><a href="#/">🧠 QuizHub</a><span id="who" style="font-size:14px;color:var(--muted);cursor:pointer"></span><a href="#/admin" style="font-weight:400;color:var(--muted)">Admin</a></header>
 <main id="app"></main>
+<footer>DEVELOPER ENGBOY</footer>
 <script>
 const $ = s => document.querySelector(s), app = $('#app');
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let token = sessionStorage.getItem('tok') || '';
+let memName = '';
+const ls = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} }, del: k => { try { localStorage.removeItem(k); } catch {} } };
+const myName = () => ls.get('qname') || memName;
 const api = async (url, method='GET', body) => {
   const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json', 'x-token': token }, body: body ? JSON.stringify(body) : undefined });
   const j = await r.json().catch(() => ({}));
@@ -49,7 +54,7 @@ async function quiz(id) {
   const q = await api('/api/quizzes/' + id);
   const ans = Array(q.questions.length).fill(null);
   app.innerHTML = `<div class="card"><h2>${esc(q.title)}</h2><p>${esc(q.description)}</p>
-    <input id="nm" placeholder="Aapka naam (optional)"></div>` +
+    <p>👤 ${esc(myName())}</p></div>` +
     q.questions.map((x, i) => `<div class="card"><h3>${i+1}. ${esc(x.text)}</h3>` +
       x.options.map((o, j) => `<button class="opt" data-q="${i}" data-o="${j}">${esc(o)}</button>`).join('') + '</div>').join('') +
     '<button id="sub">Submit</button>';
@@ -60,7 +65,7 @@ async function quiz(id) {
   };
   $('#sub').onclick = async () => {
     if (ans.includes(null) && !confirm('Kuch sawal chhut gaye hain. Phir bhi submit karein?')) return;
-    const r = await api(`/api/quizzes/${id}/submit`, 'POST', { name: $('#nm').value, answers: ans });
+    const r = await api(`/api/quizzes/${id}/submit`, 'POST', { name: myName(), answers: ans });
     r.review.forEach((v, i) => app.querySelectorAll(`.opt[data-q="${i}"]`).forEach((b, j) => {
       b.disabled = true; b.classList.remove('sel');
       if (j === v.correct) b.classList.add('ok'); else if (j === v.chosen) b.classList.add('bad');
@@ -81,6 +86,7 @@ async function admin() {
     return;
   }
   let list; try { list = await api('/api/admin/quizzes'); } catch { return admin(); }
+  const users = await api('/api/admin/users').catch(() => []);
   const st = await api('/api/admin/stats').catch(() => ({ total: 0, today: 0, attempts: 0, days: [] }));
   app.innerHTML = `<div class="row" style="justify-content:space-between"><h2>Admin Panel</h2><button class="sec" id="lo">Logout</button></div>
     <div class="card"><h3>📊 Visitors</h3>
@@ -88,6 +94,7 @@ async function admin() {
       <div style="margin-left:24px"><b style="font-size:26px">${st.today}</b><p>Aaj</p></div>
       <div style="margin-left:24px"><b style="font-size:26px">${st.attempts}</b><p>Quiz attempts</p></div></div>
       <table>${st.days.map(x => `<tr><td>${x.day}</td><td>${x.count} visits</td></tr>`).join('')}</table></div>
+    <div class="card"><h3>👥 Users (${users.length})</h3>${users.map(u => `<details style="border-bottom:1px solid var(--bd);padding:6px 0"><summary><b>${esc(u.name)}</b> · ${u.count} visits · last: ${new Date(u.last).toLocaleString()}</summary><p>${u.times.slice().reverse().map(t => new Date(t).toLocaleString()).join('<br>')}</p></details>`).join('') || '<p>Abhi koi user nahi</p>'}</div>
     <button id="new">+ Naya Quiz</button><div style="height:12px"></div>` +
     list.map(q => `<div class="card"><h3>${esc(q.title)}</h3><p>${q.questions.length} questions · ID: ${q.id}</p>
       <div class="gap"><button class="sec" data-a="edit" data-id="${q.id}">Edit</button>
@@ -137,11 +144,29 @@ function editor(q = { title: '', description: '', questions: [{ text: '', option
   };
 }
 
+// ---------- Name gate ----------
+function gate() {
+  app.innerHTML = `<div class="card"><h2>WELCOME TO QUIZZES MADE BY TEAM KARMA</h2><p>Quiz shuru karne ke liye apna naam likho</p>
+    <input id="gn" placeholder="Aapka naam" maxlength="40"><p class="err" id="ge"></p><button id="gb">Continue</button></div>`;
+  const go = () => {
+    const n = $('#gn').value.trim().replace(/\s+/g, ' ');
+    if (n.length < 2) { $('#ge').textContent = 'Kam se kam 2 akshar ka naam likho'; return; }
+    memName = n; ls.set('qname', n); route();
+  };
+  $('#gb').onclick = go; $('#gn').onkeydown = e => { if (e.key === 'Enter') go(); };
+}
+$('#who').onclick = () => { if (confirm('Naam badalna hai?')) { ls.del('qname'); memName = ''; sessionStorage.removeItem('v'); route(); } };
+
 // ---------- Router ----------
 function route() {
   app.onclick = app.oninput = app.onchange = null;
-  if (!sessionStorage.getItem('v') && !token) { sessionStorage.setItem('v', '1'); fetch('/api/visit', { method: 'POST' }).catch(() => {}); }
   const h = location.hash.slice(1) || '/';
+  $('#who').textContent = myName() ? '👤 ' + myName() : '';
+  if (!token && !myName() && h !== '/admin') return gate();
+  if (!token && myName() && h !== '/admin' && !sessionStorage.getItem('v')) {
+    sessionStorage.setItem('v', '1');
+    fetch('/api/visit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: myName() }) }).catch(() => {});
+  }
   (h.startsWith('/quiz/') ? quiz(h.split('/')[2]) : h === '/admin' ? admin() : home())
     .catch(e => app.innerHTML = `<div class="card err">${esc(e.message)}</div>`);
 }

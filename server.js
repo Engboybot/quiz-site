@@ -10,6 +10,17 @@ const mkStats = (total, attempts, counts, days) => {
   return { total: +total || 0, today: dd[dd.length - 1].count, days: dd, attempts: +attempts || 0 };
 };
 
+const cleanName = n => String(n || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+const ukey = n => 'u:' + n.toLowerCase();
+const userUpdate = (u, name) => {
+  const now = new Date().toISOString();
+  u = u || { name, count: 0, first: now, times: [] };
+  u.name = name; u.count++; u.last = now; u.times.push(now);
+  if (u.times.length > 100) u.times = u.times.slice(-100);
+  return u;
+};
+const byLast = (a, b) => (b.last || '').localeCompare(a.last || '');
+
 // ---------- Storage 1: Upstash Redis (permanent) ----------
 const rc = async cmd => {
   const r = await fetch(R_URL, { method: 'POST', headers: { Authorization: 'Bearer ' + R_TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(cmd) });
@@ -22,7 +33,11 @@ const redis = {
   async delQuiz(id) { await rc(['HDEL', 'quizzes', id]); await rc(['DEL', 'results:' + id]); },
   async addResult(r) { await rc(['RPUSH', 'results:' + r.quizId, JSON.stringify(r)]); await rc(['INCR', 'attempts']); },
   async results(id) { return ((await rc(['LRANGE', 'results:' + id, 0, -1])) || []).map(x => JSON.parse(x)).reverse(); },
-  async visit() { await rc(['INCR', 'visits:total']); await rc(['HINCRBY', 'visits:days', today(), 1]); },
+  async visit(name) {
+    await rc(['INCR', 'visits:total']); await rc(['HINCRBY', 'visits:days', today(), 1]);
+    if (name) { const k = ukey(name), v = await rc(['HGET', 'users', k]); await rc(['HSET', 'users', k, JSON.stringify(userUpdate(v ? JSON.parse(v) : null, name))]); }
+  },
+  async users() { const a = await rc(['HGETALL', 'users']) || [], o = []; for (let i = 0; i < a.length; i += 2) o.push(JSON.parse(a[i + 1])); return o.sort(byLast); },
   async stats() {
     const days = lastDays(7);
     const [t, a, c] = await Promise.all([rc(['GET', 'visits:total']), rc(['GET', 'attempts']), rc(['HMGET', 'visits:days', ...days])]);
@@ -41,7 +56,12 @@ const file = {
   async delQuiz(id) { const d = load(); d.quizzes = d.quizzes.filter(x => x.id !== id); d.results = d.results.filter(x => x.quizId !== id); save(d); },
   async addResult(r) { const d = load(); d.results.push(r); save(d); },
   async results(id) { return load().results.filter(x => x.quizId === id).reverse(); },
-  async visit() { const d = load(); d.visits = d.visits || { total: 0, days: {} }; d.visits.total++; d.visits.days[today()] = (d.visits.days[today()] || 0) + 1; save(d); },
+  async visit(name) {
+    const d = load(); d.visits = d.visits || { total: 0, days: {} }; d.visits.total++; d.visits.days[today()] = (d.visits.days[today()] || 0) + 1;
+    if (name) { d.users = d.users || {}; const k = ukey(name); d.users[k] = userUpdate(d.users[k], name); }
+    save(d);
+  },
+  async users() { return Object.values(load().users || {}).sort(byLast); },
   async stats() { const d = load(), v = d.visits || { total: 0, days: {} }, days = lastDays(7); return mkStats(v.total, d.results.length, days.map(x => v.days[x]), days); }
 };
 const db = (R_URL && R_TOKEN) ? redis : file;
@@ -86,7 +106,7 @@ async function api(req, res, url) {
     return send(res, 200, { score, total: q.questions.length, review });
   }
 
-  if (m === 'POST' && p === '/api/visit') { await db.visit(); return send(res, 200, { ok: true }); }
+  if (m === 'POST' && p === '/api/visit') { await db.visit(cleanName(body.name)); return send(res, 200, { ok: true }); }
 
   if (m === 'POST' && p === '/api/admin/login') {
     if (body.password !== ADMIN_PASSWORD) return send(res, 401, { error: 'Galat password' });
@@ -96,6 +116,7 @@ async function api(req, res, url) {
   if (!p.startsWith('/api/admin/')) return send(res, 404, { error: 'Not found' });
   if (!tokens.has(req.headers['x-token'])) return send(res, 401, { error: 'Unauthorized' });
 
+  if (m === 'GET' && p === '/api/admin/users') return send(res, 200, await db.users());
   if (m === 'GET' && p === '/api/admin/stats') return send(res, 200, await db.stats());
   if (m === 'GET' && p === '/api/admin/quizzes') return send(res, 200, await db.quizzes());
 
