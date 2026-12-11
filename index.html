@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QuizHub</title>
+<style>
+:root{--bg:#f5f6fa;--card:#fff;--text:#1f2430;--muted:#6b7280;--pri:#4f46e5;--ok:#16a34a;--bad:#dc2626;--bd:#e5e7eb}
+@media(prefers-color-scheme:dark){:root{--bg:#12141a;--card:#1c1f28;--text:#e8eaf0;--muted:#9aa1b0;--bd:#2c303c}}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--text)}
+header{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;background:var(--card);border-bottom:1px solid var(--bd)}
+header a{color:var(--text);text-decoration:none;font-weight:700}
+main{max-width:720px;margin:0 auto;padding:16px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px;margin-bottom:12px}
+h2,h3{margin:0 0 8px}p{color:var(--muted);margin:4px 0}
+button,.btn{background:var(--pri);color:#fff;border:0;border-radius:8px;padding:10px 16px;font-size:15px;cursor:pointer;text-decoration:none;display:inline-block}
+button.sec{background:transparent;color:var(--text);border:1px solid var(--bd)}button.del{background:var(--bad)}
+input,textarea{width:100%;padding:10px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--text);font-size:15px;margin:4px 0}
+.opt{display:block;width:100%;text-align:left;background:var(--bg);color:var(--text);border:1px solid var(--bd);margin:6px 0}
+.opt.sel{border-color:var(--pri);outline:2px solid var(--pri)}.opt.ok{border-color:var(--ok);background:#16a34a22}.opt.bad{border-color:var(--bad);background:#dc262622}
+.row{display:flex;gap:8px;align-items:center}.row input[type=radio]{width:auto}.gap{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.err{color:var(--bad)}table{width:100%;border-collapse:collapse}td,th{padding:6px;border-bottom:1px solid var(--bd);text-align:left;font-size:14px}
+</style>
+</head>
+<body>
+<header><a href="#/">🧠 QuizHub</a><a href="#/admin" style="font-weight:400;color:var(--muted)">Admin</a></header>
+<main id="app"></main>
+<script>
+const $ = s => document.querySelector(s), app = $('#app');
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let token = sessionStorage.getItem('tok') || '';
+const api = async (url, method='GET', body) => {
+  const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json', 'x-token': token }, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { if (r.status === 401 && token) { token=''; sessionStorage.removeItem('tok'); } throw new Error(j.error || 'Error'); }
+  return j;
+};
+
+// ---------- Home ----------
+async function home() {
+  const list = await api('/api/quizzes');
+  app.innerHTML = '<h2>Available Quizzes</h2>' + (list.length ? list.map(q =>
+    `<div class="card"><h3>${esc(q.title)}</h3><p>${esc(q.description)}</p><p>${q.count} questions</p>
+     <a class="btn" href="#/quiz/${q.id}">Start Quiz</a></div>`).join('') : '<p>Abhi koi quiz nahi hai.</p>');
+}
+
+// ---------- Take quiz ----------
+async function quiz(id) {
+  const q = await api('/api/quizzes/' + id);
+  const ans = Array(q.questions.length).fill(null);
+  app.innerHTML = `<div class="card"><h2>${esc(q.title)}</h2><p>${esc(q.description)}</p>
+    <input id="nm" placeholder="Aapka naam (optional)"></div>` +
+    q.questions.map((x, i) => `<div class="card"><h3>${i+1}. ${esc(x.text)}</h3>` +
+      x.options.map((o, j) => `<button class="opt" data-q="${i}" data-o="${j}">${esc(o)}</button>`).join('') + '</div>').join('') +
+    '<button id="sub">Submit</button>';
+  app.onclick = e => {
+    const b = e.target.closest('.opt'); if (!b || b.disabled) return;
+    const i = +b.dataset.q; ans[i] = +b.dataset.o;
+    app.querySelectorAll(`.opt[data-q="${i}"]`).forEach(x => x.classList.toggle('sel', x === b));
+  };
+  $('#sub').onclick = async () => {
+    if (ans.includes(null) && !confirm('Kuch sawal chhut gaye hain. Phir bhi submit karein?')) return;
+    const r = await api(`/api/quizzes/${id}/submit`, 'POST', { name: $('#nm').value, answers: ans });
+    r.review.forEach((v, i) => app.querySelectorAll(`.opt[data-q="${i}"]`).forEach((b, j) => {
+      b.disabled = true; b.classList.remove('sel');
+      if (j === v.correct) b.classList.add('ok'); else if (j === v.chosen) b.classList.add('bad');
+    }));
+    $('#sub').outerHTML = `<div class="card"><h2>Score: ${r.score} / ${r.total}</h2><a class="btn" href="#/">Aur quizzes</a></div>`;
+    scrollTo(0, 0);
+  };
+}
+
+// ---------- Admin ----------
+async function admin() {
+  if (!token) {
+    app.innerHTML = `<div class="card"><h2>Admin Login</h2><input id="pw" type="password" placeholder="Password"><p class="err" id="e"></p><button id="go">Login</button></div>`;
+    $('#go').onclick = async () => {
+      try { token = (await api('/api/admin/login', 'POST', { password: $('#pw').value })).token; sessionStorage.setItem('tok', token); admin(); }
+      catch (e) { $('#e').textContent = e.message; }
+    };
+    return;
+  }
+  let list; try { list = await api('/api/admin/quizzes'); } catch { return admin(); }
+  app.innerHTML = `<div class="row" style="justify-content:space-between"><h2>Admin Panel</h2><button class="sec" id="lo">Logout</button></div>
+    <button id="new">+ Naya Quiz</button><div style="height:12px"></div>` +
+    list.map(q => `<div class="card"><h3>${esc(q.title)}</h3><p>${q.questions.length} questions · ID: ${q.id}</p>
+      <div class="gap"><button class="sec" data-a="edit" data-id="${q.id}">Edit</button>
+      <button class="sec" data-a="res" data-id="${q.id}">Results</button>
+      <button class="sec" data-a="copy" data-id="${q.id}">Link copy</button>
+      <button class="del" data-a="del" data-id="${q.id}">Delete</button></div></div>`).join('');
+  $('#lo').onclick = () => { token=''; sessionStorage.removeItem('tok'); admin(); };
+  $('#new').onclick = () => editor();
+  app.onclick = async e => {
+    const b = e.target.closest('[data-a]'); if (!b) return;
+    const q = list.find(x => x.id === b.dataset.id);
+    if (b.dataset.a === 'edit') editor(q);
+    if (b.dataset.a === 'copy') { const u = location.origin + '/#/quiz/' + q.id; navigator.clipboard?.writeText(u); alert('Link: ' + u); }
+    if (b.dataset.a === 'del' && confirm('Delete kar dein?')) { await api('/api/admin/quizzes/' + q.id, 'DELETE'); admin(); }
+    if (b.dataset.a === 'res') {
+      const r = await api('/api/admin/results/' + q.id);
+      app.innerHTML = `<button class="sec" onclick="admin()">← Back</button><h2>${esc(q.title)} – Results</h2><div class="card"><table><tr><th>Naam</th><th>Score</th><th>Time</th></tr>` +
+        (r.map(x => `<tr><td>${esc(x.name)}</td><td>${x.score}/${x.total}</td><td>${new Date(x.at).toLocaleString()}</td></tr>`).join('') || '<tr><td colspan=3>Abhi koi attempt nahi</td></tr>') + '</table></div>';
+    }
+  };
+}
+
+function editor(q = { title: '', description: '', questions: [{ text: '', options: ['', '', '', ''], answer: 0 }] }) {
+  const qs = JSON.parse(JSON.stringify(q.questions));
+  const draw = () => {
+    app.innerHTML = `<h2>${q.id ? 'Quiz Edit' : 'Naya Quiz'}</h2>
+      <div class="card"><input id="t" placeholder="Quiz title" value="${esc(q.title)}"><textarea id="d" placeholder="Description">${esc(q.description)}</textarea></div>` +
+      qs.map((x, i) => `<div class="card"><input data-i="${i}" data-f="text" placeholder="Question ${i+1}" value="${esc(x.text)}">` +
+        x.options.map((o, j) => `<div class="row"><input type="radio" name="r${i}" data-i="${i}" data-f="ans" data-j="${j}" ${x.answer===j?'checked':''}>
+          <input data-i="${i}" data-f="opt" data-j="${j}" placeholder="Option ${j+1}" value="${esc(o)}"></div>`).join('') +
+        `<p>● = sahi jawab</p><button class="del" data-rm="${i}">Question hatao</button></div>`).join('') +
+      `<p class="err" id="e"></p><div class="gap"><button class="sec" id="add">+ Question</button><button id="save">Save</button><button class="sec" onclick="admin()">Cancel</button></div>`;
+  };
+  const sync = () => { q.title = $('#t').value; q.description = $('#d').value; };
+  draw();
+  app.oninput = e => { const t = e.target, i = +t.dataset.i; if (t.dataset.f === 'text') qs[i].text = t.value; if (t.dataset.f === 'opt') qs[i].options[+t.dataset.j] = t.value; };
+  app.onchange = e => { const t = e.target; if (t.dataset.f === 'ans') qs[+t.dataset.i].answer = +t.dataset.j; };
+  app.onclick = async e => {
+    const t = e.target;
+    if (t.id === 'add') { sync(); qs.push({ text: '', options: ['', '', '', ''], answer: 0 }); draw(); }
+    if (t.dataset.rm !== undefined) { sync(); qs.splice(+t.dataset.rm, 1); draw(); }
+    if (t.id === 'save') {
+      sync();
+      try { await api('/api/admin/quizzes' + (q.id ? '/' + q.id : ''), q.id ? 'PUT' : 'POST', { title: q.title, description: q.description, questions: qs }); admin(); }
+      catch (err) { $('#e').textContent = err.message; }
+    }
+  };
+}
+
+// ---------- Router ----------
+function route() {
+  app.onclick = app.oninput = app.onchange = null;
+  const h = location.hash.slice(1) || '/';
+  (h.startsWith('/quiz/') ? quiz(h.split('/')[2]) : h === '/admin' ? admin() : home())
+    .catch(e => app.innerHTML = `<div class="card err">${esc(e.message)}</div>`);
+}
+addEventListener('hashchange', route); route();
+</script>
+</body>
+</html>
