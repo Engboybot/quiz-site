@@ -90,7 +90,7 @@ async function api(req, res, url) {
 http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname.startsWith('/api/')) return api(req, res, url).catch(() => send(res, 500, { error: 'Server error' }));
-  const file = path.join(__dirname, 'public', 'index.html'); // single page app
+  const file = [path.join(__dirname, 'public', 'index.html'), path.join(__dirname, 'index.html')].find(f => fs.existsSync(f)) || ''; // public/ ya root, dono chalenge
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(500); return res.end('index.html nahi mila'); }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
