@@ -20,7 +20,8 @@ input,textarea{width:100%;padding:10px;border:1px solid var(--bd);border-radius:
 .opt{display:block;width:100%;text-align:left;background:var(--bg);color:var(--text);border:1px solid var(--bd);margin:6px 0}
 .opt.sel{border-color:var(--pri);outline:2px solid var(--pri)}.opt.ok{border-color:var(--ok);background:#16a34a22}.opt.bad{border-color:var(--bad);background:#dc262622}
 .row{display:flex;gap:8px;align-items:center}.row input[type=radio]{width:auto}.gap{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
-.err{color:var(--bad)}table{width:100%;border-collapse:collapse}td,th{padding:6px;border-bottom:1px solid var(--bd);text-align:left;font-size:14px}
+.err{color:var(--bad)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}.sub{text-align:center;padding:26px 8px;color:var(--text);text-decoration:none;margin:0}.sub b{display:block;font-size:17px;margin-top:6px}.sub span{font-size:34px}table{width:100%;border-collapse:collapse}td,th{padding:6px;border-bottom:1px solid var(--bd);text-align:left;font-size:14px}
 </style>
 </head>
 <body>
@@ -31,22 +32,40 @@ input,textarea{width:100%;padding:10px;border:1px solid var(--bd);border-radius:
 const $ = s => document.querySelector(s), app = $('#app');
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let token = sessionStorage.getItem('tok') || '';
-let memName = '';
-const ls = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} }, del: k => { try { localStorage.removeItem(k); } catch {} } };
-const myName = () => ls.get('qname') || memName;
+const mem = {};
+const ls = { get: k => { try { const v = localStorage.getItem(k); if (v !== null) return v; } catch {} return mem[k] ?? null; },
+  set: (k, v) => { mem[k] = v; try { localStorage.setItem(k, v); } catch {} },
+  del: k => { delete mem[k]; try { localStorage.removeItem(k); } catch {} } };
+const myName = () => ls.get('qname') || '';
+let booted = false;
 const api = async (url, method='GET', body) => {
-  const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json', 'x-token': token }, body: body ? JSON.stringify(body) : undefined });
+  const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json', 'x-token': token, 'x-user': ls.get('utok') || '' }, body: body ? JSON.stringify(body) : undefined });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) { if (r.status === 401 && token) { token=''; sessionStorage.removeItem('tok'); } throw new Error(j.error || 'Error'); }
+  if (!r.ok) {
+    if (r.status === 401 && url.startsWith('/api/admin') && url !== '/api/admin/login' && token) { token = ''; sessionStorage.removeItem('tok'); }
+    if (r.status === 401 && !url.startsWith('/api/admin') && !['/api/login', '/api/register'].includes(url) && ls.get('utok')) { ls.del('utok'); ls.del('qname'); setTimeout(route, 0); }
+    throw new Error(j.error || 'Error');
+  }
   return j;
 };
 
 // ---------- Home ----------
+const SUBJECTS = [['PHYSICS', '⚛️'], ['CHEMISTRY', '🧪'], ['MATH', '➗'], ['BIOLOGY', '🧬']];
+const quizCard = q => `<div class="card"><h3>${esc(q.title)}</h3><p>${esc(q.description)}</p><p>${q.count} questions</p>
+  <a class="btn" href="#/quiz/${q.id}">Start Quiz</a></div>`;
+
 async function home() {
   const list = await api('/api/quizzes');
-  app.innerHTML = '<h2>Available Quizzes</h2>' + (list.length ? list.map(q =>
-    `<div class="card"><h3>${esc(q.title)}</h3><p>${esc(q.description)}</p><p>${q.count} questions</p>
-     <a class="btn" href="#/quiz/${q.id}">Start Quiz</a></div>`).join('') : '<p>Abhi koi quiz nahi hai.</p>');
+  const n = s => list.filter(q => (q.subject || 'OTHER') === s).length;
+  const subs = n('OTHER') ? [...SUBJECTS, ['OTHER', '📚']] : SUBJECTS;
+  app.innerHTML = '<h2>Subject chuno</h2><div class="grid">' + subs.map(([s, e]) =>
+    `<a class="card sub" href="#/subject/${s}"><span>${e}</span><b>${s}</b><p>${n(s)} quizzes</p></a>`).join('') + '</div>';
+}
+
+async function subject(name) {
+  const list = (await api('/api/quizzes')).filter(q => (q.subject || 'OTHER') === name);
+  app.innerHTML = `<a href="#/" class="btn sec" style="margin-bottom:12px">← Subjects</a><h2>${esc(name)}</h2>` +
+    (list.length ? list.map(quizCard).join('') : '<p>Is subject mein abhi koi quiz nahi hai.</p>');
 }
 
 // ---------- Take quiz ----------
@@ -70,7 +89,7 @@ async function quiz(id) {
       b.disabled = true; b.classList.remove('sel');
       if (j === v.correct) b.classList.add('ok'); else if (j === v.chosen) b.classList.add('bad');
     }));
-    $('#sub').outerHTML = `<div class="card"><h2>Score: ${r.score} / ${r.total}</h2><a class="btn" href="#/">Aur quizzes</a></div>`;
+    $('#sub').outerHTML = `<div class="card"><p>👤 ${esc(myName())}</p><h2>Score: ${r.score} / ${r.total}</h2><a class="btn" href="#/">Aur quizzes</a></div>`;
     scrollTo(0, 0);
   };
 }
@@ -94,9 +113,13 @@ async function admin() {
       <div style="margin-left:24px"><b style="font-size:26px">${st.today}</b><p>Aaj</p></div>
       <div style="margin-left:24px"><b style="font-size:26px">${st.attempts}</b><p>Quiz attempts</p></div></div>
       <table>${st.days.map(x => `<tr><td>${x.day}</td><td>${x.count} visits</td></tr>`).join('')}</table></div>
-    <div class="card"><h3>👥 Users (${users.length})</h3>${users.map(u => `<details style="border-bottom:1px solid var(--bd);padding:6px 0"><summary><b>${esc(u.name)}</b> · ${u.count} visits · last: ${new Date(u.last).toLocaleString()}</summary><p>${u.times.slice().reverse().map(t => new Date(t).toLocaleString()).join('<br>')}</p></details>`).join('') || '<p>Abhi koi user nahi</p>'}</div>
+    <div class="card"><h3>👥 Users (${users.length})</h3>${users.map(u => `<details style="border-bottom:1px solid var(--bd);padding:6px 0"><summary><b>${esc(u.name)}</b> · 📱 ${esc(u.phone)} · ${u.count || 0} visits</summary>
+      <p>Register: ${new Date(u.created).toLocaleString()}</p><p>Last visit: ${u.last ? new Date(u.last).toLocaleString() : '-'}</p>
+      <p><b>Visit times:</b><br>${(u.times || []).slice().reverse().map(t => new Date(t).toLocaleString()).join('<br>') || '-'}</p>
+      <p><b>Quiz attempts:</b><br>${(u.attempts || []).slice().reverse().map(a => `${esc(a.quiz)}: ${a.score}/${a.total} (${new Date(a.at).toLocaleString()})`).join('<br>') || '-'}</p>
+      <button class="sec" data-a="reset" data-phone="${esc(u.phone)}">🔑 Password reset</button></details>`).join('') || '<p>Abhi koi user nahi</p>'}</div>
     <button id="new">+ Naya Quiz</button><div style="height:12px"></div>` +
-    list.map(q => `<div class="card"><h3>${esc(q.title)}</h3><p>${q.questions.length} questions · ID: ${q.id}</p>
+    list.map(q => `<div class="card"><h3>${esc(q.title)}</h3><p>${esc(q.subject || 'NO SUBJECT')} · ${q.questions.length} questions · ID: ${q.id}</p>
       <div class="gap"><button class="sec" data-a="edit" data-id="${q.id}">Edit</button>
       <button class="sec" data-a="res" data-id="${q.id}">Results</button>
       <button class="sec" data-a="copy" data-id="${q.id}">Link copy</button>
@@ -105,6 +128,12 @@ async function admin() {
   $('#new').onclick = () => editor();
   app.onclick = async e => {
     const b = e.target.closest('[data-a]'); if (!b) return;
+    if (b.dataset.a === 'reset') {
+      const pw = prompt('Is user ka naya password likho (kam se kam 6 akshar):'); if (!pw) return;
+      try { await api('/api/admin/users/reset', 'POST', { phone: b.dataset.phone, password: pw }); alert('Password badal gaya. User ko naya password bata do.'); }
+      catch (err) { alert(err.message); }
+      return;
+    }
     const q = list.find(x => x.id === b.dataset.id);
     if (b.dataset.a === 'edit') editor(q);
     if (b.dataset.a === 'copy') { const u = location.origin + '/#/quiz/' + q.id; navigator.clipboard?.writeText(u); alert('Link: ' + u); }
@@ -117,57 +146,149 @@ async function admin() {
   };
 }
 
-function editor(q = { title: '', description: '', questions: [{ text: '', options: ['', '', '', ''], answer: 0 }] }) {
+// ---------- PDF import ----------
+const loadPdfJs = () => window.pdfjsLib ? Promise.resolve() : new Promise((res, rej) => {
+  const s = document.createElement('script');
+  s.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+  s.onload = () => { pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'; res(); };
+  s.onerror = () => rej(new Error('PDF library load nahi hui (internet check karo)'));
+  document.head.appendChild(s);
+});
+
+async function pdfLines(file) {
+  await loadPdfJs();
+  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise, lines = [];
+  for (let p = 1; p <= pdf.numPages; p++) {
+    const tc = await (await pdf.getPage(p)).getTextContent(), rows = [];
+    for (const it of tc.items) {
+      if (!it.str) continue;
+      const y = it.transform[5]; let row = rows.find(r => Math.abs(r.y - y) < 3);
+      if (!row) { row = { y, items: [] }; rows.push(row); }
+      row.items.push({ x: it.transform[4], w: it.width, s: it.str });
+    }
+    rows.sort((a, b) => b.y - a.y).forEach(r => {
+      r.items.sort((a, b) => a.x - b.x);
+      let t = '', prev = null;
+      for (const i of r.items) {
+        if (prev && i.x - (prev.x + prev.w) > 1 && !/\s$/.test(t) && !/^\s/.test(i.s)) t += ' ';
+        t += i.s; prev = i;
+      }
+      lines.push(t.replace(/\s+/g, ' ').trim());
+    });
+  }
+  return lines.filter(Boolean);
+}
+
+function parseQuestions(lines) {
+  const idx = c => { c = c.toUpperCase(); return /\d/.test(c) ? +c - 1 : c.charCodeAt(0) - 65; };
+  const qRe = /^\s*(?:Q(?:ue(?:stion)?)?\.?\s*)?(\d{1,3})\s*[.)]\s*(\S.*)$/i;
+  const oRe = /^\s*\(?([A-Ea-e])[.)]\s*(\S.*)$/;
+  const aRe = /^\s*(?:ans(?:wer)?|correct(?:\s*answer)?|उत्तर)\s*[:\-.)]*\s*\(?([A-Ea-e1-5])\)?(?![A-Za-z])/i;
+  const kRe = /^\s*(?:answer\s*key|answers?|उत्तर\s*कुंजी)\s*:?\s*$/i;
+  const out = []; let cur = null, key = false;
+  const flush = () => { if (cur && cur.options.length >= 2) out.push(cur); cur = null; };
+  for (const line of lines) {
+    if (/^\s*(page\s*)?\d+\s*(\/|of)?\s*\d*\s*$/i.test(line)) continue;
+    if (kRe.test(line)) { flush(); key = true; continue; }
+    if (key) {
+      for (const m of line.matchAll(/(\d{1,3})\s*[-.:)]*\s*\(?([A-Ea-e])\)?(?![A-Za-z])/g)) {
+        const q = out.find(x => x.num === +m[1]); if (q) { q.answer = idx(m[2]); q.unset = false; }
+      }
+      continue;
+    }
+    let m;
+    if (cur && cur.options.length >= 2 && (m = line.match(aRe))) { const a = idx(m[1]); if (a < cur.options.length) { cur.answer = a; cur.unset = false; } }
+    else if (cur && (m = line.match(oRe))) cur.options.push(m[2].trim());
+    else if ((m = line.match(qRe))) { flush(); cur = { num: +m[1], text: m[2].trim(), options: [], answer: 0, unset: true }; }
+    else if (cur) { if (cur.options.length) cur.options[cur.options.length - 1] += ' ' + line.trim(); else cur.text += ' ' + line.trim(); }
+  }
+  flush();
+  return out.map(({ text, options, answer, unset }) => ({ text: text.trim(), options: options.map(o => o.trim()), answer, unset }));
+}
+
+function editor(q = { subject: '', title: '', description: '', questions: [{ text: '', options: ['', '', '', ''], answer: 0 }] }) {
   const qs = JSON.parse(JSON.stringify(q.questions));
+  let msg = '';
   const draw = () => {
     app.innerHTML = `<h2>${q.id ? 'Quiz Edit' : 'Naya Quiz'}</h2>
-      <div class="card"><input id="t" placeholder="Quiz title" value="${esc(q.title)}"><textarea id="d" placeholder="Description">${esc(q.description)}</textarea></div>` +
-      qs.map((x, i) => `<div class="card"><input data-i="${i}" data-f="text" placeholder="Question ${i+1}" value="${esc(x.text)}">` +
+      <div class="card"><b>📄 PDF se questions import karo</b><p>PDF chuno, questions apne aap judd jaayenge. Phir title likho aur sahi jawab select karo.</p>
+        <input type="file" id="pdf" accept="application/pdf"><p id="pm">${esc(msg)}</p></div>
+      <div class="card"><select id="sb" style="width:100%;padding:10px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--text);font-size:15px;margin:4px 0"><option value="">-- Subject chuno --</option>${SUBJECTS.map(([s]) => `<option ${q.subject === s ? 'selected' : ''}>${s}</option>`).join('')}</select><input id="t" placeholder="Quiz title" value="${esc(q.title)}"><textarea id="d" placeholder="Description">${esc(q.description)}</textarea></div>` +
+      qs.map((x, i) => `<div class="card"${x.unset ? ' style="border-color:var(--bad)"' : ''}>${x.unset ? '<p class="err" data-w>⚠️ PDF mein sahi jawab nahi mila, select karo</p>' : ''}<input data-i="${i}" data-f="text" placeholder="Question ${i+1}" value="${esc(x.text)}">` +
         x.options.map((o, j) => `<div class="row"><input type="radio" name="r${i}" data-i="${i}" data-f="ans" data-j="${j}" ${x.answer===j?'checked':''}>
           <input data-i="${i}" data-f="opt" data-j="${j}" placeholder="Option ${j+1}" value="${esc(o)}"></div>`).join('') +
         `<p>● = sahi jawab</p><button class="del" data-rm="${i}">Question hatao</button></div>`).join('') +
       `<p class="err" id="e"></p><div class="gap"><button class="sec" id="add">+ Question</button><button id="save">Save</button><button class="sec" onclick="admin()">Cancel</button></div>`;
   };
-  const sync = () => { q.title = $('#t').value; q.description = $('#d').value; };
+  const sync = () => { q.subject = $('#sb').value; q.title = $('#t').value; q.description = $('#d').value; };
   draw();
   app.oninput = e => { const t = e.target, i = +t.dataset.i; if (t.dataset.f === 'text') qs[i].text = t.value; if (t.dataset.f === 'opt') qs[i].options[+t.dataset.j] = t.value; };
-  app.onchange = e => { const t = e.target; if (t.dataset.f === 'ans') qs[+t.dataset.i].answer = +t.dataset.j; };
+  app.onchange = async e => {
+    const t = e.target;
+    if (t.dataset.f === 'ans') {
+      const i = +t.dataset.i; qs[i].answer = +t.dataset.j; delete qs[i].unset;
+      const c = t.closest('.card'); c.style.borderColor = ''; c.querySelector('[data-w]')?.remove();
+    }
+    if (t.id === 'pdf' && t.files[0]) {
+      $('#pm').textContent = '⏳ PDF padh raha hoon...';
+      try {
+        const got = parseQuestions(await pdfLines(t.files[0]));
+        if (!got.length) { $('#pm').textContent = 'Koi question nahi mila. PDF mein "1. question" aur "A) option" jaisa format hona chahiye (scanned/photo PDF kaam nahi karti).'; return; }
+        sync();
+        if (qs.length === 1 && !qs[0].text && qs[0].options.every(o => !o)) qs.length = 0;
+        qs.push(...got);
+        msg = `✅ ${got.length} questions mile (${got.filter(x => !x.unset).length} ke sahi jawab PDF se mile). Title likho aur laal ⚠️ wale questions ka sahi jawab select karo.`;
+        draw();
+      } catch (err) { $('#pm').textContent = 'Error: ' + err.message; }
+    }
+  };
   app.onclick = async e => {
     const t = e.target;
     if (t.id === 'add') { sync(); qs.push({ text: '', options: ['', '', '', ''], answer: 0 }); draw(); }
     if (t.dataset.rm !== undefined) { sync(); qs.splice(+t.dataset.rm, 1); draw(); }
     if (t.id === 'save') {
       sync();
-      try { await api('/api/admin/quizzes' + (q.id ? '/' + q.id : ''), q.id ? 'PUT' : 'POST', { title: q.title, description: q.description, questions: qs }); admin(); }
+      try { await api('/api/admin/quizzes' + (q.id ? '/' + q.id : ''), q.id ? 'PUT' : 'POST', { subject: q.subject, title: q.title, description: q.description, questions: qs }); admin(); }
       catch (err) { $('#e').textContent = err.message; }
     }
   };
 }
 
-// ---------- Name gate ----------
-function gate() {
-  app.innerHTML = `<div class="card"><h2>WELCOME TO QUIZZES MADE BY TEAM KARMA</h2><p>Quiz shuru karne ke liye apna naam likho</p>
-    <input id="gn" placeholder="Aapka naam" maxlength="40"><p class="err" id="ge"></p><button id="gb">Continue</button></div>`;
-  const go = () => {
-    const n = $('#gn').value.trim().replace(/\s+/g, ' ');
-    if (n.length < 2) { $('#ge').textContent = 'Kam se kam 2 akshar ka naam likho'; return; }
-    memName = n; ls.set('qname', n); route();
+// ---------- Login / Register ----------
+function gate(mode = 'login') {
+  const reg = mode === 'register';
+  app.innerHTML = `<div class="card"><h2>WELCOME TO QUIZZES MADE BY TEAM KARMA</h2>
+    <p>${reg ? 'Naya account banao' : 'Login karo'}</p>
+    ${reg ? '<input id="gn" placeholder="Aapka naam" maxlength="40" autocomplete="name">' : ''}
+    <input id="gp" type="tel" inputmode="numeric" placeholder="Mobile number (10 digit)" maxlength="15" autocomplete="tel">
+    <input id="gw" type="password" placeholder="${reg ? 'Password banao (kam se kam 6 akshar)' : 'Password'}" autocomplete="${reg ? 'new-password' : 'current-password'}">
+    <p class="err" id="ge"></p>
+    <button id="gb">${reg ? 'Register' : 'Login'}</button>
+    <p style="margin-top:14px"><a href="#" id="gs" style="color:var(--pri)">${reg ? 'Pehle se account hai? Login karo' : 'Naya user? Register karo'}</a></p></div>`;
+  const go = async () => {
+    try {
+      const body = { phone: $('#gp').value, password: $('#gw').value };
+      if (reg) body.name = $('#gn').value;
+      const r = await api(reg ? '/api/register' : '/api/login', 'POST', body);
+      ls.set('utok', r.token); ls.set('qname', r.name); booted = false; route();
+    } catch (e) { $('#ge').textContent = e.message; }
   };
-  $('#gb').onclick = go; $('#gn').onkeydown = e => { if (e.key === 'Enter') go(); };
+  $('#gb').onclick = go; $('#gw').onkeydown = e => { if (e.key === 'Enter') go(); };
+  $('#gs').onclick = e => { e.preventDefault(); gate(reg ? 'login' : 'register'); };
 }
-$('#who').onclick = () => { if (confirm('Naam badalna hai?')) { ls.del('qname'); memName = ''; sessionStorage.removeItem('v'); route(); } };
+$('#who').onclick = () => { if (confirm('Logout karna hai?')) { ls.del('utok'); ls.del('qname'); sessionStorage.removeItem('v'); booted = false; route(); } };
 
 // ---------- Router ----------
 function route() {
   app.onclick = app.oninput = app.onchange = null;
   const h = location.hash.slice(1) || '/';
   $('#who').textContent = myName() ? '👤 ' + myName() : '';
-  if (!token && !myName() && h !== '/admin') return gate();
-  if (!token && myName() && h !== '/admin' && !sessionStorage.getItem('v')) {
-    sessionStorage.setItem('v', '1');
-    fetch('/api/visit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: myName() }) }).catch(() => {});
+  if (!ls.get('utok') && h !== '/admin') return gate();
+  if (!booted && ls.get('utok') && h !== '/admin') {
+    booted = true; const first = !sessionStorage.getItem('v'); sessionStorage.setItem('v', '1');
+    api('/api/visit', 'POST', { count: first }).catch(() => {});
   }
-  (h.startsWith('/quiz/') ? quiz(h.split('/')[2]) : h === '/admin' ? admin() : home())
+  (h.startsWith('/quiz/') ? quiz(h.split('/')[2]) : h.startsWith('/subject/') ? subject(h.split('/')[2]) : h === '/admin' ? admin() : home())
     .catch(e => app.innerHTML = `<div class="card err">${esc(e.message)}</div>`);
 }
 addEventListener('hashchange', route); route();
