@@ -27,18 +27,28 @@ input,textarea,select{width:100%;padding:10px;border:1px solid var(--bd);border-
 </style>
 </head>
 <body>
-<header><a href="#/">🧠 QuizHub</a><nav><a href="#/">Home</a><a href="#/mock">Mock Test</a><a href="#/admin">Admin</a></nav></header>
+<header><a href="#/">🧠 QuizHub</a><nav><a href="#/">Home</a><a href="#/mock">Mock Test</a><a href="#/admin">Admin</a><a id="who" href="#/" style="cursor:pointer"></a></nav></header>
 <main id="app"></main>
 <footer>DEVELOPER ENGBOY</footer>
 <script>
 const $ = s => document.querySelector(s), app = $('#app');
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let token = sessionStorage.getItem('tok') || '', timer;
-const ls = { get: k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
+const mem = {};
+const ls = { get: k => { try { const v = localStorage.getItem(k); if (v) return v; } catch {} return mem[k] || ''; },
+  set: (k, v) => { mem[k] = v; try { localStorage.setItem(k, v); } catch {} },
+  del: k => { delete mem[k]; try { localStorage.removeItem(k); } catch {} } };
+let booted = false;
 const api = async (url, method='GET', body) => {
-  const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json', 'x-token': token }, body: body ? JSON.stringify(body) : undefined });
+  const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json', 'x-token': token, 'x-user': ls.get('utok'), 'x-pass': sessionStorage.getItem('pk') || '' }, body: body ? JSON.stringify(body) : undefined });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) { if (r.status === 401 && url.startsWith('/api/admin') && url !== '/api/admin/login' && token) { token=''; sessionStorage.removeItem('tok'); } throw new Error(j.error || 'Error'); }
+  if (!r.ok) {
+    const adm = url.startsWith('/api/admin');
+    if (r.status === 401 && adm && url !== '/api/admin/login' && token) { token = ''; sessionStorage.removeItem('tok'); }
+    if (r.status === 401 && !adm && !['/api/login', '/api/register'].includes(url) && ls.get('utok')) { ls.del('utok'); ls.del('qname'); setTimeout(route, 0); }
+    if (r.status === 403 && j.error === 'PASSKEY') { sessionStorage.removeItem('pk'); throw new Error('PASSKEY'); }
+    throw new Error(j.error || 'Error');
+  }
   return j;
 };
 
@@ -60,7 +70,8 @@ async function subject(name) {
     (list.length ? list.map(quizCard).join('') : '<p>Is subject mein abhi koi quiz nahi hai.</p>');
 }
 async function mock() {
-  const list = (await api('/api/quizzes')).filter(q => q.type === 'mock');
+  if (!sessionStorage.getItem('pk')) throw new Error('PASSKEY');
+  const list = await api('/api/mocks');
   app.innerHTML = '<h2>📝 Mock Tests</h2>' + (list.length ? list.map(quizCard).join('') : '<p>Abhi koi mock test nahi hai.</p>');
 }
 
@@ -68,7 +79,6 @@ async function mock() {
 async function quiz(id) {
   const q = await api('/api/quizzes/' + id), mk = q.type === 'mock';
   const ans = Array(q.questions.length).fill(null);
-  const nameCard = `<input id="nm" placeholder="Aapka naam" maxlength="40" value="${esc(ls.get('qname'))}">`;
   const start = () => {
     app.innerHTML = (mk ? '<div class="timer" id="tm"></div>' : '') + `<div class="card"><h2>${esc(q.title)}</h2><p>${esc(q.description)}</p></div>` +
       q.questions.map((x, i) => `<div class="card"><h3>${i+1}. ${esc(x.text)}</h3>${x.img ? `<img class="qimg" src="${x.img}" alt="Question ${i+1}">` : ''}` +
@@ -82,13 +92,16 @@ async function quiz(id) {
     const finish = async force => {
       if (!force && ans.includes(null) && !confirm('Kuch sawal chhut gaye hain. Phir bhi submit karein?')) return;
       clearInterval(timer);
-      const r = await api(`/api/quizzes/${id}/submit`, 'POST', { name: ls.get('qname'), answers: ans });
+      let r;
+      try { r = await api(`/api/quizzes/${id}/submit`, 'POST', { answers: ans }); }
+      catch (err) { alert(err.message === 'PASSKEY' ? 'Passkey badal gayi hai. Dobara passkey daalo.' : err.message); return route(); }
+      if (mk) { sessionStorage.setItem('last', JSON.stringify({ title: q.title, name: ls.get('qname'), ...r })); location.hash = '#/result'; return; }
       r.review.forEach((v, i) => app.querySelectorAll(`.opt[data-q="${i}"]`).forEach((b, j) => {
         b.disabled = true; b.classList.remove('sel');
         if (j === v.correct) b.classList.add('ok'); else if (j === v.chosen) b.classList.add('bad');
       }));
       const tm = $('#tm'); if (tm) tm.remove();
-      $('#sub').outerHTML = `<div class="card"><p>👤 ${esc(ls.get('qname') || 'Anonymous')}</p><h2>Score: ${r.score} / ${r.total}</h2><a class="btn" href="#/${mk ? 'mock' : ''}">Wapas</a></div>`;
+      $('#sub').outerHTML = `<div class="card"><p>👤 ${esc(ls.get('qname'))}</p><h2>Score: ${r.score} / ${r.total}</h2><a class="btn" href="#/">Wapas</a></div>`;
       scrollTo(0, 0);
     };
     $('#sub').onclick = () => finish(false);
@@ -98,9 +111,55 @@ async function quiz(id) {
       tick(); timer = setInterval(tick, 1000);
     }
   };
-  app.innerHTML = `<div class="card"><h2>${esc(q.title)}</h2><p>${esc(q.description)}</p><p>${q.questions.length} questions${mk ? ' · ⏱ ' + q.duration + ' minute' : ''}</p>${nameCard}
+  app.innerHTML = `<div class="card"><h2>${esc(q.title)}</h2><p>${esc(q.description)}</p><p>${q.questions.length} questions${mk ? ' · ⏱ ' + q.duration + ' minute' : ''}</p><p>👤 ${esc(ls.get('qname'))}</p>
     <button id="go" style="margin-top:8px">${mk ? 'Test Shuru Karo' : 'Quiz Shuru Karo'}</button></div>`;
-  $('#go').onclick = () => { const n = $('#nm').value.trim(); if (n) ls.set('qname', n.slice(0, 40)); else ls.set('qname', ''); start(); };
+  $('#go').onclick = start;
+}
+
+// ---------- Login / Register ----------
+function gate(mode = 'login') {
+  const reg = mode === 'register';
+  app.innerHTML = `<div class="card"><h2>WELCOME TO QUIZZES MADE BY TEAM KARMA</h2>
+    <p>${reg ? 'Naya account banao' : 'Login karo'}</p>
+    <input id="gn" placeholder="Aapka naam" maxlength="40" autocomplete="username">
+    <input id="gw" type="password" placeholder="${reg ? 'Password banao (kam se kam 4 akshar)' : 'Password'}" autocomplete="${reg ? 'new-password' : 'current-password'}">
+    <p class="err" id="ge"></p><button id="gb">${reg ? 'Register' : 'Login'}</button>
+    <p style="margin-top:14px"><a href="#" id="gs" style="color:var(--pri)">${reg ? 'Pehle se account hai? Login karo' : 'Naya user? Register karo'}</a></p></div>`;
+  const go = async () => {
+    try {
+      const r = await api(reg ? '/api/register' : '/api/login', 'POST', { name: $('#gn').value, password: $('#gw').value });
+      ls.set('utok', r.token); ls.set('qname', r.name); booted = false; route();
+    } catch (e) { $('#ge').textContent = e.message; }
+  };
+  $('#gb').onclick = go; $('#gw').onkeydown = e => { if (e.key === 'Enter') go(); };
+  $('#gs').onclick = e => { e.preventDefault(); gate(reg ? 'login' : 'register'); };
+}
+$('#who').onclick = e => { e.preventDefault(); if (ls.get('utok') && confirm('Logout karna hai?')) { ls.del('utok'); ls.del('qname'); sessionStorage.removeItem('pk'); sessionStorage.removeItem('v'); booted = false; route(); } };
+
+function passGate() {
+  app.innerHTML = `<div class="card"><h2>🔒 Mock Test Passkey</h2><p>Mock test dene ke liye apni Passkey daalo. Passkey admin se milti hai.</p>
+    <input id="pk" placeholder="Passkey" autocomplete="off"><p class="err" id="pe"></p><button id="pb">Unlock</button></div>`;
+  const go = async () => {
+    const v = $('#pk').value.trim();
+    try { await api('/api/mockpass', 'POST', { passkey: v }); sessionStorage.setItem('pk', v); route(); }
+    catch (e) { $('#pe').textContent = e.message; }
+  };
+  $('#pb').onclick = go; $('#pk').onkeydown = e => { if (e.key === 'Enter') go(); };
+}
+
+function resultPage() {
+  let r; try { r = JSON.parse(sessionStorage.getItem('last')); } catch {}
+  if (!r) { app.innerHTML = '<div class="card"><p>Koi result nahi mila.</p><a class="btn" href="#/mock">Mock Tests</a></div>'; return; }
+  const L = i => i === null ? '-' : 'ABCDE'[i], n = r.review.length;
+  const acc = r.attempted ? Math.round(r.correct * 100 / r.attempted) : 0;
+  const st = (v, t) => `<div class="card" style="text-align:center;margin:0"><b style="font-size:24px">${v}</b><p>${t}</p></div>`;
+  app.innerHTML = `<div class="card" style="text-align:center"><p>👤 ${esc(r.name || '')}</p><h2>📊 Score Card</h2><p>${esc(r.title)}</p>
+    <div style="font-size:44px;font-weight:800;margin:8px 0">${r.marks} <span style="font-size:20px;color:var(--muted)">/ ${r.max}</span></div></div>
+    <div class="grid">${st(n, 'Total Questions')}${st(r.attempted, 'Attempted')}${st(r.unattempted, 'Not Attempted')}${st(r.correct + ' (+' + r.correct * 4 + ')', 'Sahi ✅')}${st(r.wrong + ' (−' + r.wrong + ')', 'Galat ❌')}${st(acc + '%', 'Accuracy')}</div>
+    <p style="margin:0 0 8px">Marking: sahi jawab +4, galat jawab −1, chhoda hua 0</p>
+    <div class="card" style="overflow-x:auto"><table><tr><th>Q</th><th>Aapka</th><th>Sahi</th><th></th></tr>` +
+    r.review.map((v, i) => `<tr><td>${i + 1}</td><td>${L(v.chosen)}</td><td>${L(v.correct)}</td><td>${v.chosen === null ? '⚪ Not attempted' : v.chosen === v.correct ? '✅ +4' : '❌ −1'}</td></tr>`).join('') +
+    `</table></div><div class="gap"><a class="btn" href="#/mock">Mock Tests</a><a class="btn sec" href="#/">Home</a></div>`;
 }
 
 // ---------- Admin ----------
@@ -114,6 +173,7 @@ async function admin() {
     return;
   }
   let list; try { list = await api('/api/admin/quizzes'); } catch { return admin(); }
+  const users = await api('/api/admin/users').catch(() => []);
   const st = await api('/api/admin/stats').catch(() => ({ total: 0, today: 0, attempts: 0, days: [] }));
   app.innerHTML = `<div class="row" style="justify-content:space-between"><h2>Admin Panel</h2><button class="sec" id="lo">Logout</button></div>
     <div class="card"><h3>📊 Visitors</h3>
@@ -121,6 +181,12 @@ async function admin() {
       <div style="margin-left:24px"><b style="font-size:26px">${st.today}</b><p>Aaj</p></div>
       <div style="margin-left:24px"><b style="font-size:26px">${st.attempts}</b><p>Attempts</p></div></div>
       <table>${st.days.map(x => `<tr><td>${x.day}</td><td>${x.count} visits</td></tr>`).join('')}</table></div>
+    <div class="card"><h3>👥 Users (${users.length})</h3>${users.map(u => { const A = u.attempts || [], M = A.filter(a => a.mock), fmt = a => `${esc(a.quiz)}: ${a.score}/${a.total}${a.mock ? ` (✔${a.correct} ✘${a.wrong})` : ''} · ${new Date(a.at).toLocaleString()}`; return `<details style="border-bottom:1px solid var(--bd);padding:6px 0"><summary><b>${esc(u.name)}</b> · 🔑 <b>${esc(u.passkey || '-')}</b> · 📝 ${M.length} mock · ${u.count || 0} visits</summary>
+      <p>Register: ${new Date(u.created).toLocaleString()}</p><p>Last visit: ${u.last ? new Date(u.last).toLocaleString() : '-'}</p>
+      <p><b>Mock test diye (${M.length}):</b><br>${M.slice().reverse().map(fmt).join('<br>') || '-'}</p>
+      <p><b>Quiz diye:</b><br>${A.filter(a => !a.mock).slice().reverse().map(fmt).join('<br>') || '-'}</p>
+      <p><b>Visit times:</b><br>${(u.times || []).slice().reverse().map(t => new Date(t).toLocaleString()).join('<br>') || '-'}</p>
+      <div class="gap"><button class="sec" data-a="pk" data-key="${esc(u.key)}">🔄 Passkey badlo</button><button class="sec" data-a="reset" data-key="${esc(u.key)}">🔑 Password reset</button></div></details>`; }).join('') || '<p>Abhi koi user nahi</p>'}</div>
     <button id="new">+ Naya Quiz / Mock Test</button><div style="height:12px"></div>` +
     list.map(q => `<div class="card"><h3>${esc(q.title)}</h3><p>${q.type === 'mock' ? '📝 MOCK · ' + q.duration + ' min' : esc(q.subject || 'NO SUBJECT')} · ${q.questions.length} questions</p>
       <div class="gap"><button class="sec" data-a="edit" data-id="${q.id}">Edit</button>
@@ -131,6 +197,16 @@ async function admin() {
   $('#new').onclick = () => editor();
   app.onclick = async e => {
     const b = e.target.closest('[data-a]'); if (!b) return;
+    if (b.dataset.a === 'pk') {
+      const v = prompt('Nayi passkey likho (khali chhodo to random banegi):'); if (v === null) return;
+      try { const r = await api('/api/admin/users/passkey', 'POST', { key: b.dataset.key, passkey: v }); alert('Nayi passkey: ' + r.passkey); admin(); } catch (err) { alert(err.message); }
+      return;
+    }
+    if (b.dataset.a === 'reset') {
+      const v = prompt('Naya password likho (kam se kam 4 akshar):'); if (!v) return;
+      try { await api('/api/admin/users/reset', 'POST', { key: b.dataset.key, password: v }); alert('Password badal gaya.'); } catch (err) { alert(err.message); }
+      return;
+    }
     const q = list.find(x => x.id === b.dataset.id);
     if (b.dataset.a === 'edit') editor(q);
     if (b.dataset.a === 'copy') { const u = location.origin + '/#/quiz/' + q.id; navigator.clipboard?.writeText(u); alert('Link: ' + u); }
@@ -290,9 +366,14 @@ function route() {
   clearInterval(timer);
   app.onclick = app.oninput = app.onchange = null;
   const h = location.hash.slice(1) || '/';
-  if (!sessionStorage.getItem('v') && !token) { sessionStorage.setItem('v', '1'); fetch('/api/visit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ count: true }) }).catch(() => {}); }
-  (h.startsWith('/quiz/') ? quiz(h.split('/')[2]) : h.startsWith('/subject/') ? subject(h.split('/')[2]) : h === '/mock' ? mock() : h === '/admin' ? admin() : home())
-    .catch(e => app.innerHTML = `<div class="card err">${esc(e.message)}</div>`);
+  $('#who').textContent = ls.get('qname') ? '👤 ' + ls.get('qname') : '';
+  if (!ls.get('utok') && h !== '/admin') return gate();
+  if (!booted && ls.get('utok') && h !== '/admin') {
+    booted = true; const first = !sessionStorage.getItem('v'); sessionStorage.setItem('v', '1');
+    api('/api/visit', 'POST', { count: first }).catch(() => {});
+  }
+  (h.startsWith('/quiz/') ? quiz(h.split('/')[2]) : h.startsWith('/subject/') ? subject(h.split('/')[2]) : h === '/mock' ? mock() : h === '/result' ? Promise.resolve(resultPage()) : h === '/admin' ? admin() : home())
+    .catch(e => e.message === 'PASSKEY' ? passGate() : app.innerHTML = `<div class="card err">${esc(e.message)}</div>`);
 }
 addEventListener('hashchange', route); route();
 </script>

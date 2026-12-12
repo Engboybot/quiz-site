@@ -12,6 +12,21 @@ const mkStats = (total, attempts, counts, days) => {
 
 // ---------- Helpers ----------
 const cleanName = n => String(n || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+const SECRET = process.env.SESSION_SECRET || (ADMIN_PASSWORD + '|karma-quiz');
+const hashPw = (pw, salt) => new Promise((res, rej) => crypto.scrypt(pw, salt, 32, (e, k) => e ? rej(e) : res(k.toString('hex'))));
+const sign = p => crypto.createHmac('sha256', SECRET).update(p).digest('hex');
+const makeToken = key => { const p = Buffer.from(key).toString('base64url') + '.' + (Date.now() + 30 * 864e5); return p + '.' + sign(p); };
+const readToken = t => {
+  if (typeof t !== 'string') return null;
+  const [b, exp, sig] = t.split('.'); if (!sig) return null;
+  const ok = sign(b + '.' + exp);
+  if (sig.length !== ok.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(ok))) return null;
+  return +exp > Date.now() ? Buffer.from(b, 'base64url').toString() : null;
+};
+const ukey = n => 'n:' + n.toLowerCase();
+const newPasskey = () => String(crypto.randomInt(100000, 1000000));
+const touch = acc => { acc.count = (acc.count || 0) + 1; acc.last = new Date().toISOString(); acc.times = (acc.times || []).concat(acc.last).slice(-100); return acc; };
+const byLast = (a, b) => (b.last || b.created || '').localeCompare(a.last || a.created || '');
 const fails = new Map();
 const blocked = k => { const f = fails.get(k); return f && f.n >= 8 && Date.now() - f.t < 15 * 60e3; };
 const addFail = k => { const f = fails.get(k) || { n: 0, t: 0 }; f.n = Date.now() - f.t > 15 * 60e3 ? 1 : f.n + 1; f.t = Date.now(); fails.set(k, f); };
@@ -28,6 +43,9 @@ const redis = {
   async delQuiz(id) { await rc(['HDEL', 'quizzes', id]); await rc(['DEL', 'results:' + id]); },
   async addResult(r) { await rc(['RPUSH', 'results:' + r.quizId, JSON.stringify(r)]); await rc(['INCR', 'attempts']); },
   async results(id) { return ((await rc(['LRANGE', 'results:' + id, 0, -1])) || []).map(x => JSON.parse(x)).reverse(); },
+  async account(k) { const v = await rc(['HGET', 'accounts', k]); return v ? JSON.parse(v) : null; },
+  async putAccount(a) { await rc(['HSET', 'accounts', ukey(a.name), JSON.stringify(a)]); },
+  async accounts() { const a = await rc(['HGETALL', 'accounts']) || [], o = []; for (let i = 0; i < a.length; i += 2) o.push(JSON.parse(a[i + 1])); return o; },
   async putImage(id, v) { await rc(['SET', 'img:' + id, v]); },
   async getImage(id) { return rc(['GET', 'img:' + id]); },
   async visit() { await rc(['INCR', 'visits:total']); await rc(['HINCRBY', 'visits:days', today(), 1]); },
@@ -49,6 +67,9 @@ const file = {
   async delQuiz(id) { const d = load(); d.quizzes = d.quizzes.filter(x => x.id !== id); d.results = d.results.filter(x => x.quizId !== id); save(d); },
   async addResult(r) { const d = load(); d.results.push(r); save(d); },
   async results(id) { return load().results.filter(x => x.quizId === id).reverse(); },
+  async account(k) { return (load().accounts || {})[k] || null; },
+  async putAccount(a) { const d = load(); d.accounts = d.accounts || {}; d.accounts[ukey(a.name)] = a; save(d); },
+  async accounts() { return Object.values(load().accounts || {}); },
   async putImage(id, v) { const d = load(); d.images = d.images || {}; d.images[id] = v; save(d); },
   async getImage(id) { return (load().images || {})[id] || null; },
   async visit() { const d = load(); d.visits = d.visits || { total: 0, days: {} }; d.visits.total++; d.visits.days[today()] = (d.visits.days[today()] || 0) + 1; save(d); },
@@ -79,6 +100,23 @@ async function api(req, res, url) {
   const body = (m === 'POST' || m === 'PUT') ? await readBody(req) : {};
   let r;
 
+  if (m === 'POST' && p === '/api/register') {
+    const name = cleanName(body.name), pw = String(body.password || '');
+    if (name.length < 2) return send(res, 400, { error: 'Naam kam se kam 2 akshar ka likho' });
+    if (pw.length < 4 || pw.length > 100) return send(res, 400, { error: 'Password kam se kam 4 akshar ka rakho' });
+    if (await db.account(ukey(name))) return send(res, 409, { error: 'Ye naam pehle se hai. Login karo ya doosra naam chuno.' });
+    const salt = crypto.randomBytes(16).toString('hex');
+    await db.putAccount({ name, salt, hash: await hashPw(pw, salt), passkey: newPasskey(), created: new Date().toISOString(), count: 0, times: [], attempts: [] });
+    return send(res, 200, { token: makeToken(ukey(name)), name });
+  }
+  if (m === 'POST' && p === '/api/login') {
+    const name = cleanName(body.name), k = ukey(name);
+    if (blocked(k)) return send(res, 429, { error: 'Bahut galat koshish. 15 minute baad try karo.' });
+    const a = await db.account(k);
+    if (!a || (await hashPw(String(body.password || ''), a.salt)) !== a.hash) { addFail(k); return send(res, 401, { error: 'Naam ya password galat hai' }); }
+    return send(res, 200, { token: makeToken(k), name: a.name });
+  }
+
   // --- admin login ---
   if (m === 'POST' && p === '/api/admin/login') {
     if (blocked('admin')) return send(res, 429, { error: 'Bahut galat koshish. 15 minute baad try karo.' });
@@ -96,6 +134,22 @@ async function api(req, res, url) {
       if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(d) || d.length > 450000) return send(res, 400, { error: 'Photo bahut badi hai ya format sahi nahi' });
       const id = crypto.randomBytes(8).toString('hex'); await db.putImage(id, d);
       return send(res, 200, { url: '/img/' + id });
+    }
+    if (m === 'GET' && p === '/api/admin/users')
+      return send(res, 200, (await db.accounts()).map(({ salt, hash, ...u }) => ({ ...u, key: ukey(u.name) })).sort(byLast));
+    if (m === 'POST' && p === '/api/admin/users/passkey') {
+      const a = await db.account(String(body.key || ''));
+      if (!a) return send(res, 404, { error: 'User nahi mila' });
+      const pk = String(body.passkey || '').trim() || newPasskey();
+      if (pk.length < 4 || pk.length > 20) return send(res, 400, { error: 'Passkey 4 se 20 akshar ki ho' });
+      a.passkey = pk; await db.putAccount(a); return send(res, 200, { passkey: pk });
+    }
+    if (m === 'POST' && p === '/api/admin/users/reset') {
+      const a = await db.account(String(body.key || '')), pw = String(body.password || '');
+      if (!a) return send(res, 404, { error: 'User nahi mila' });
+      if (pw.length < 4) return send(res, 400, { error: 'Password kam se kam 4 akshar ka ho' });
+      a.salt = crypto.randomBytes(16).toString('hex'); a.hash = await hashPw(pw, a.salt);
+      await db.putAccount(a); return send(res, 200, { ok: true });
     }
     if (m === 'GET' && p === '/api/admin/quizzes') return send(res, 200, await db.quizzes());
     if (m === 'POST' && p === '/api/admin/quizzes') {
@@ -117,23 +171,48 @@ async function api(req, res, url) {
     return send(res, 404, { error: 'Not found' });
   }
 
-  // --- public ---
-  if (m === 'POST' && p === '/api/visit') { if (body.count) await db.visit(); return send(res, 200, { ok: true }); }
-  if (m === 'GET' && p === '/api/quizzes')
-    return send(res, 200, (await db.quizzes()).map(q => ({ id: q.id, type: q.type || 'quiz', subject: q.subject || '', duration: q.duration || 0, title: q.title, description: q.description, count: q.questions.length })));
+  // --- logged-in users only ---
+  const key = readToken(req.headers['x-user']);
+  const me = key ? await db.account(key) : null;
+  if (!me) return send(res, 401, { error: 'Pehle login karo' });
+  const passOk = () => !!me.passkey && String(req.headers['x-pass'] || '') === me.passkey;
+  const needPass = () => send(res, 403, { error: 'PASSKEY' });
+  const brief = q => ({ id: q.id, type: q.type || 'quiz', subject: q.subject || '', duration: q.duration || 0, title: q.title, description: q.description, count: q.questions.length });
+
+  if (m === 'POST' && p === '/api/visit') {
+    if (body.count) { await db.visit(); await db.putAccount(touch(me)); }
+    return send(res, 200, { name: me.name });
+  }
+  if (m === 'POST' && p === '/api/mockpass') {
+    if (blocked('pk:' + key)) return send(res, 429, { error: 'Bahut galat koshish. 15 minute baad try karo.' });
+    if (!me.passkey || String(body.passkey || '').trim() !== me.passkey) { addFail('pk:' + key); return send(res, 422, { error: 'Passkey galat hai. Admin se sahi passkey lo.' }); }
+    return send(res, 200, { ok: true });
+  }
+  if (m === 'GET' && p === '/api/quizzes') return send(res, 200, (await db.quizzes()).filter(q => q.type !== 'mock').map(brief));
+  if (m === 'GET' && p === '/api/mocks') {
+    if (!passOk()) return needPass();
+    return send(res, 200, (await db.quizzes()).filter(q => q.type === 'mock').map(brief));
+  }
   if (m === 'GET' && (r = p.match(/^\/api\/quizzes\/(\w+)$/))) {
     const q = await db.quiz(r[1]);
     if (!q) return send(res, 404, { error: 'Quiz nahi mila' });
+    if (q.type === 'mock' && !passOk()) return needPass();
     return send(res, 200, { id: q.id, type: q.type || 'quiz', duration: q.duration || 0, title: q.title, description: q.description, questions: q.questions.map(({ text, img, options }) => ({ text, img: img || '', options })) });
   }
   if (m === 'POST' && (r = p.match(/^\/api\/quizzes\/(\w+)\/submit$/))) {
     const q = await db.quiz(r[1]);
     if (!q) return send(res, 404, { error: 'Quiz nahi mila' });
-    const answers = body.answers || [];
-    const review = q.questions.map((x, i) => ({ correct: x.answer, chosen: answers[i] ?? null }));
-    const score = review.filter(v => v.chosen === v.correct).length;
-    await db.addResult({ quizId: q.id, name: cleanName(body.name) || 'Anonymous', score, total: q.questions.length, at: new Date().toISOString() });
-    return send(res, 200, { score, total: q.questions.length, review });
+    const mock = q.type === 'mock';
+    if (mock && !passOk()) return needPass();
+    const answers = Array.isArray(body.answers) ? body.answers : [];
+    const review = q.questions.map((x, i) => ({ correct: x.answer, chosen: Number.isInteger(answers[i]) ? answers[i] : null }));
+    const total = q.questions.length, correct = review.filter(v => v.chosen === v.correct).length;
+    const attempted = review.filter(v => v.chosen !== null).length, wrong = attempted - correct;
+    const marks = mock ? correct * 4 - wrong : correct, max = mock ? total * 4 : total, at = new Date().toISOString();
+    await db.addResult({ quizId: q.id, name: me.name, score: marks, total: max, mock, correct, wrong, at });
+    me.attempts = (me.attempts || []).concat({ quiz: q.title, mock, score: marks, total: max, correct, wrong, at }).slice(-100);
+    await db.putAccount(me);
+    return send(res, 200, { score: marks, total: max, mock, marks, max, correct, wrong, attempted, unattempted: total - attempted, review });
   }
   send(res, 404, { error: 'Not found' });
 }
